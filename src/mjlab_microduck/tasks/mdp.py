@@ -4852,6 +4852,18 @@ class VelocityCommandCommandOnly(UniformVelocityCommand):
         )
         visualizer.add_arrow(cmd_lin_from, cmd_lin_to, color=(0.2, 0.2, 0.6, 0.6), width=0.015)
 
+    def create_gui(self, *args, **kwargs):
+        """Clamp slider upper bounds >= 0.1 so Viser does not assert on stationary tasks."""
+        r = self.cfg.ranges
+        orig = (r.lin_vel_x, r.lin_vel_y, r.ang_vel_z)
+        r.lin_vel_x = (r.lin_vel_x[0], max(r.lin_vel_x[1], 0.1))
+        r.lin_vel_y = (r.lin_vel_y[0], max(r.lin_vel_y[1], 0.1))
+        r.ang_vel_z = (r.ang_vel_z[0], max(r.ang_vel_z[1], 0.1))
+        try:
+            return super().create_gui(*args, **kwargs)
+        finally:
+            r.lin_vel_x, r.lin_vel_y, r.ang_vel_z = orig
+
 
 @_dataclass(kw_only=True)
 class VelocityCommandCommandOnlyCfg(UniformVelocityCommandCfg):

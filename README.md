@@ -53,6 +53,7 @@ uv run train Mjlab-Velocity-Swizzle-XgoDuck --env.scene.num-envs 4096
 | `Mjlab-BallKick-Left-Flat-XgoDuck` | flat | `logs/rsl_rl/xgoduck_ball_kick_left/` |
 | `Mjlab-Roulade-Flat-XgoDuck` | flat | `logs/rsl_rl/xgoduck_roulade/` |
 | `Mjlab-Velocity-Swizzle-XgoDuck` | flat | `logs/rsl_rl/xgoduck_velocity_swizzle/` |
+| `Mjlab-Bainian-Flat-XgoDuck` | flat | `logs/rsl_rl/xgoduck_bainian/` |
 
 ## Play
 

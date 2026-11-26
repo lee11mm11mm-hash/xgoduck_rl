@@ -793,6 +793,20 @@ register_mjlab_task(
     runner_cls=MicroduckOnPolicyRunner,
 )
 
+# XgoDuck Bainian (standing deep bow, flat terrain).
+from .xgoduck_bainian_env_cfg import (
+    XgoduckBainianRlCfg,
+    make_xgoduck_bainian_env_cfg,
+)
+
+register_mjlab_task(
+    task_id="Mjlab-Bainian-Flat-XgoDuck",
+    env_cfg=make_xgoduck_bainian_env_cfg(),
+    play_env_cfg=make_xgoduck_bainian_env_cfg(play=True),
+    rl_cfg=XgoduckBainianRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
 
 from mjlab_microduck.play_hook import maybe_inject_latest_checkpoint
 
