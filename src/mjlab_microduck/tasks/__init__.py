@@ -807,6 +807,20 @@ register_mjlab_task(
     runner_cls=MicroduckOnPolicyRunner,
 )
 
+# XgoDuck HeadFlick (dip behind ball + rapid forward-upward flick + seamless rise).
+from .xgoduck_head_flick_env_cfg import (
+    XgoduckHeadFlickRlCfg,
+    make_xgoduck_head_flick_env_cfg,
+)
+
+register_mjlab_task(
+    task_id="Mjlab-HeadFlick-Flat-XgoDuck",
+    env_cfg=make_xgoduck_head_flick_env_cfg(),
+    play_env_cfg=make_xgoduck_head_flick_env_cfg(play=True),
+    rl_cfg=XgoduckHeadFlickRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
 
 from mjlab_microduck.play_hook import maybe_inject_latest_checkpoint
 

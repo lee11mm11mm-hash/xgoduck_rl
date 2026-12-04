@@ -30,10 +30,10 @@ BODY_CMD_MAX_Z = 0.03              # ±30 mm
 BODY_CMD_MAX_XY = 0.02             # ±20 mm
 BODY_CMD_MAX_ANGLE = math.radians(30)  # ±30°
 
-# Ball placement for kick behaviors (must match microduck_ball_kick_env_cfg's
-# reset_ball_in_front_of_foot params: ball center in the robot's yaw frame).
+# Ball placement for kick / head_flick behaviors (ball center in robot's yaw frame).
 BALL_OFFSET_X = 0.09
 BALL_OFFSET_ABS_Y = 0.042
+HEAD_FLICK_BALL_OFFSET_X = 0.192
 BALL_RADIUS = 0.035
 
 # Default pose used by the policy (legs flexed, standing position)
@@ -138,7 +138,9 @@ class PolicyInference:
                  sitstand_onnx_path=None,
                  kick_left_onnx_path=None, kick_right_onnx_path=None,
                  roulade_onnx_path=None, bainian_onnx_path=None,
-                 kick_duration=3.0, roulade_duration=2.0, bainian_duration=4.0):
+                 head_flick_onnx_path=None,
+                 kick_duration=3.0, roulade_duration=2.0, bainian_duration=4.0,
+                 head_flick_duration=3.5):
         self.model = model
         self.data = data
         self.action_scale = action_scale
@@ -231,7 +233,7 @@ class PolicyInference:
             sl_input_shape = self.slope_session.get_inputs()[0].shape
             print(f"Slope policy input shape: {sl_input_shape}")
 
-        # Episodic behavior policies (kick left/right, roulade, bainian). They use
+        # Episodic behavior policies (kick left/right, roulade, bainian, head_flick). They use
         # the unified 61D obs layout with an ALL-ZERO 13D command (twist forced
         # ~0 in training, head/body slots zero-padded), so triggering one is a
         # plain session swap; after `duration` seconds control hands back to
@@ -245,6 +247,7 @@ class PolicyInference:
             ("kick_right", kick_right_onnx_path, kick_duration),
             ("roulade", roulade_onnx_path, roulade_duration),
             ("bainian", bainian_onnx_path, bainian_duration),
+            ("head_flick", head_flick_onnx_path, head_flick_duration),
         ):
             if not path:
                 continue
@@ -650,7 +653,7 @@ class PolicyInference:
         self.command[2] = 0.0
 
     def trigger_behavior(self, name):
-        """Start an episodic behavior (kick_left / kick_right / roulade / bainian).
+        """Start an episodic behavior (kick_left / kick_right / roulade / bainian / head_flick).
 
         The behavior policies were trained to run from a standing start with an
         all-zero command and end standing, so triggering is a session swap; a
@@ -672,7 +675,7 @@ class PolicyInference:
         if self.slope_mode:
             print(f"Cannot start {name} during slope mode")
             return
-        if name in ("kick_left", "kick_right"):
+        if name in ("kick_left", "kick_right", "head_flick"):
             self._place_ball(name)
         self.behavior_mode = name
         self.behavior_time_left = self.behavior_durations[name]
@@ -683,22 +686,28 @@ class PolicyInference:
         print(f"{name}: started (auto-return in {self.behavior_time_left:.1f}s)")
 
     def _place_ball(self, behavior):
-        """Teleport the ball in front of the kicking foot, matching training's
-        reset_ball_in_front_of_foot (offset in the robot's yaw frame)."""
+        """Teleport the ball in front of the robot, matching training's reset offset."""
         if self.ball_qpos_adr is None or self.ball_qvel_adr is None:
-            print("No ball in scene (kick will swing at air)")
+            print("No ball in scene (behavior will swing at air)")
             return
         adr = self._trunk_qpos_adr
         x, y = float(self.data.qpos[adr]), float(self.data.qpos[adr + 1])
         qw, qx, qy, qz = self.data.qpos[adr + 3:adr + 7]
         yaw = math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
-        off_y = -BALL_OFFSET_ABS_Y if behavior == "kick_right" else BALL_OFFSET_ABS_Y
-        bx = x + math.cos(yaw) * BALL_OFFSET_X - math.sin(yaw) * off_y
-        by = y + math.sin(yaw) * BALL_OFFSET_X + math.cos(yaw) * off_y
+        if behavior == "head_flick":
+            off_x, off_y = HEAD_FLICK_BALL_OFFSET_X, 0.0
+        else:
+            off_x = BALL_OFFSET_X
+            off_y = -BALL_OFFSET_ABS_Y if behavior == "kick_right" else BALL_OFFSET_ABS_Y
+        bx = x + math.cos(yaw) * off_x - math.sin(yaw) * off_y
+        by = y + math.sin(yaw) * off_x + math.cos(yaw) * off_y
         self.data.qpos[self.ball_qpos_adr:self.ball_qpos_adr + 7] = [bx, by, BALL_RADIUS, 1, 0, 0, 0]
         self.data.qvel[self.ball_qvel_adr:self.ball_qvel_adr + 6] = 0.0
-        foot = behavior.split("_")[1]
-        print(f"Ball placed at ({bx:.3f}, {by:.3f}) in front of the {foot} foot")
+        if behavior == "head_flick":
+            print(f"Ball placed at ({bx:.3f}, {by:.3f}) in front of beak")
+        else:
+            foot = behavior.split("_")[1]
+            print(f"Ball placed at ({bx:.3f}, {by:.3f}) in front of the {foot} foot")
 
     def update_behavior(self, dt: float):
         """Advance the behavior timer; hand back to walking/standing when done."""
@@ -815,9 +824,11 @@ def main():
     parser.add_argument("--kick-right", type=str, default=None, help="Path to RIGHT-foot ball kick policy ONNX (press L to trigger). Requires --new-cmd-obs. Loads a scene with a ball.")
     parser.add_argument("--roulade", type=str, default=None, help="Path to roulade (forward roll) policy ONNX (press R to trigger). Requires --new-cmd-obs.")
     parser.add_argument("--bainian", type=str, default=None, help="Path to bainian (standing deep bow) policy ONNX (press N to trigger). Requires --new-cmd-obs.")
+    parser.add_argument("--head-flick", type=str, default=None, help="Path to head flick policy ONNX (press F to trigger). Requires --new-cmd-obs. Loads a scene with a ball.")
     parser.add_argument("--kick-duration", type=float, default=3.0, help="Seconds a kick policy stays active before handing back to standing/walking (default: 3.0)")
     parser.add_argument("--roulade-duration", type=float, default=2.0, help="Seconds the roulade policy stays active before handing back to standing/walking (default: 2.0, ~the roll itself; the standing/walking policy takes over for the settle)")
     parser.add_argument("--bainian-duration", type=float, default=4.0, help="Seconds the bainian policy stays active before handing back to standing/walking (default: 4.0)")
+    parser.add_argument("--head-flick-duration", type=float, default=3.5, help="Seconds the head-flick policy stays active before handing back to standing/walking (default: 3.5)")
     parser.add_argument("--lin-vel-x", type=float, default=0.0, help="Initial linear velocity X command (m/s)")
     parser.add_argument("--lin-vel-y", type=float, default=0.0, help="Initial linear velocity Y command (m/s)")
     parser.add_argument("--ang-vel-z", type=float, default=0.0, help="Initial angular velocity Z command (rad/s)")
@@ -851,10 +862,10 @@ def main():
         parser.error("At least one of --walking, --standing or --sitstand must be provided")
     if args.sitstand and not args.new_cmd_obs:
         parser.error("--sitstand policies use the unified 13D command obs (61D); add --new-cmd-obs")
-    if (args.kick_left or args.kick_right or args.roulade or args.bainian) and not args.new_cmd_obs:
-        parser.error("--kick-left/--kick-right/--roulade/--bainian policies use the unified 13D command obs (61D); add --new-cmd-obs")
-    if (args.kick_left or args.kick_right or args.roulade or args.bainian) and args.roller:
-        parser.error("kick/roulade/bainian policies are trained on the walking robot, not the roller model")
+    if (args.kick_left or args.kick_right or args.roulade or args.bainian or args.head_flick) and not args.new_cmd_obs:
+        parser.error("--kick-left/--kick-right/--roulade/--bainian/--head-flick policies use the unified 13D command obs (61D); add --new-cmd-obs")
+    if (args.kick_left or args.kick_right or args.roulade or args.bainian or args.head_flick) and args.roller:
+        parser.error("kick/roulade/bainian/head-flick policies are trained on the walking robot, not the roller model")
 
     # Parse delay arguments
     delay_min_lag = 0
@@ -873,10 +884,10 @@ def main():
             print("Error: --delay accepts 0, 1, or 2 arguments")
             return
 
-    # Load MuJoCo model. Kick policies get a scene with a ball to kick.
+    # Load MuJoCo model. Ball-interaction policies get a scene with a ball.
     if args.roller:
         xml_path = MICRODUCK_ROLLERS_XML
-    elif args.kick_left or args.kick_right:
+    elif args.kick_left or args.kick_right or args.head_flick:
         xml_path = MICRODUCK_BALL_XML
     else:
         xml_path = MICRODUCK_XML
@@ -940,9 +951,11 @@ def main():
         kick_right_onnx_path=args.kick_right,
         roulade_onnx_path=args.roulade,
         bainian_onnx_path=args.bainian,
+        head_flick_onnx_path=args.head_flick,
         kick_duration=args.kick_duration,
         roulade_duration=args.roulade_duration,
         bainian_duration=args.bainian_duration,
+        head_flick_duration=args.head_flick_duration,
     )
     policy.set_vel_cmd(args.lin_vel_x, args.lin_vel_y, args.ang_vel_z)
 
@@ -1020,7 +1033,10 @@ def main():
         print(f"{kind} policy: loaded  (press Y to toggle)")
     if policy.slope_session:
         print(f"Slope policy: loaded  (press Y to toggle, passive descent)")
-    _behavior_keys = {"kick_left": "K", "kick_right": "L", "roulade": "R", "bainian": "N"}
+    _behavior_keys = {
+        "kick_left": "K", "kick_right": "L", "roulade": "R",
+        "bainian": "N", "head_flick": "F",
+    }
     for _name in policy.behavior_sessions:
         print(f"{_name} policy: loaded  (press {_behavior_keys[_name]}, "
               f"auto-return after {policy.behavior_durations[_name]:.1f}s)")
@@ -1142,6 +1158,8 @@ def main():
                 policy.trigger_behavior("roulade")
             elif key == "n":
                 policy.trigger_behavior("bainian")
+            elif key == "f":
+                policy.trigger_behavior("head_flick")
             elif key == "q":
                 quit_requested = True
                 print("Quit requested")
@@ -1210,6 +1228,7 @@ def main():
     print("  L:                kick with RIGHT foot (requires --kick-right)")
     print("  R:                roulade / forward roll (requires --roulade)")
     print("  N:                bainian / standing deep bow (requires --bainian)")
+    print("  F:                head flick / forward-upward ball flick (requires --head-flick)")
     print(f"  P:                random push (trunk vel = {PUSH_MAX:.1f} m/s in random direction)")
     print("  Q:                quit")
     print("  [ Body pose mode — press B to toggle ]")
