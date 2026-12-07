@@ -135,7 +135,7 @@ class PolicyInference:
                  standing_onnx_path=None, switch_threshold=0.05,
                  use_projected_gravity=False, ground_pick_onnx_path=None, ground_pick_period=4.0,
                  sit_onnx_path=None, new_cmd_obs=False, slope_onnx_path=None,
-                 sitstand_onnx_path=None,
+                 sitstand_onnx_path=None, handstand_onnx_path=None,
                  kick_left_onnx_path=None, kick_right_onnx_path=None,
                  roulade_onnx_path=None, bainian_onnx_path=None,
                  head_flick_onnx_path=None,
@@ -233,6 +233,19 @@ class PolicyInference:
             sl_input_shape = self.slope_session.get_inputs()[0].shape
             print(f"Slope policy input shape: {sl_input_shape}")
 
+        # Load handstand policy (commanded stand <-> backward headstand).
+        self.handstand_session = None
+        self.handstand_mode = False
+        if handstand_onnx_path:
+            if not self.new_cmd_obs:
+                raise ValueError(
+                    "--handstand policies use the unified 13D command obs (61D); run with --new-cmd-obs"
+                )
+            print(f"\nLoading handstand policy from: {handstand_onnx_path}")
+            self.handstand_session = ort.InferenceSession(handstand_onnx_path)
+            hs_input_shape = self.handstand_session.get_inputs()[0].shape
+            print(f"Handstand policy input shape: {hs_input_shape}")
+
         # Episodic behavior policies (kick left/right, roulade, bainian, head_flick). They use
         # the unified 61D obs layout with an ALL-ZERO 13D command (twist forced
         # ~0 in training, head/body slots zero-padded), so triggering one is a
@@ -264,8 +277,8 @@ class PolicyInference:
 
         # Validate at least one policy loaded. A sitstand policy can run alone
         # (it holds the stand at flag=0), unlike the old one-way sit policy.
-        if not self.walking_session and not self.standing_session and not self.is_sitstand:
-            raise ValueError("At least one of --walking, --standing or --sitstand must be provided")
+        if not self.walking_session and not self.standing_session and not self.is_sitstand and not self.handstand_session:
+            raise ValueError("At least one of --walking, --standing, --sitstand or --handstand must be provided")
 
         # Determine initial active session and policy
         if self.walking_session:
@@ -274,10 +287,14 @@ class PolicyInference:
         elif self.standing_session:
             self.current_policy = "standing"
             self.ort_session = self.standing_session
-        else:
+        elif self.is_sitstand:
             # sitstand-only: start standing (posture flag 0).
             self.current_policy = "sit"
             self.ort_session = self.sit_session
+        else:
+            # handstand-only: start standing (posture flag 0).
+            self.current_policy = "handstand"
+            self.ort_session = self.handstand_session
 
         # Get input/output names from active session
         self.input_name = self.ort_session.get_inputs()[0].name
@@ -410,6 +427,9 @@ class PolicyInference:
                 # all-zero twist is the STAND command for this policy, which is
                 # why feeding it the old sit-policy zero command did nothing.
                 cmd[0] = 1.0 if self.sit_mode else 0.0
+            elif self.current_policy == "handstand":
+                # Handstand posture flag: 1 = handstand, 0 = stand.
+                cmd[0] = 1.0 if self.handstand_mode else 0.0
             # else standing/old-sit/ground_pick: leave twist 0 (ground_pick
             # writes its phase encoding later)
             cmd[3:7]  = self.head_offset
@@ -443,6 +463,8 @@ class PolicyInference:
             return  # Don't switch during ground pick
         if self.sit_mode:
             return  # Don't switch while sitting
+        if self.handstand_mode:
+            return  # Don't switch while in handstand
         if self.slope_mode:
             return  # Don't switch during slope mode
         if self.behavior_mode is not None:
@@ -615,6 +637,9 @@ class PolicyInference:
         if self.sit_mode:
             print("Cannot ground pick while sitting (press Y to stand up first)")
             return
+        if self.handstand_mode:
+            print("Cannot ground pick during handstand (press U to recover first)")
+            return
         if self.behavior_mode is not None:
             print(f"Cannot ground pick during {self.behavior_mode}")
             return
@@ -672,6 +697,9 @@ class PolicyInference:
         if self.sit_mode:
             print(f"Cannot start {name} while sitting (press Y to stand up first)")
             return
+        if self.handstand_mode:
+            print(f"Cannot start {name} during handstand (press U to recover first)")
+            return
         if self.slope_mode:
             print(f"Cannot start {name} during slope mode")
             return
@@ -727,12 +755,40 @@ class PolicyInference:
         elif self.standing_session:
             self.current_policy = "standing"
             self.ort_session = self.standing_session
-        else:
+        elif self.is_sitstand:
             # sitstand-only setup: the sitstand policy holds the stand (flag 0).
             self.current_policy = "sit"
             self.ort_session = self.sit_session
+        else:
+            # handstand-only setup: the handstand policy holds the stand (flag 0).
+            self.current_policy = "handstand"
+            self.ort_session = self.handstand_session
         self._update_command()
         print(f"{name}: done → back to {self.current_policy}")
+
+    def toggle_handstand(self):
+        """Toggle handstand on/off (U key) via twist[0] = 1.0 / 0.0."""
+        if self.handstand_session is None:
+            print("Handstand unavailable: no --handstand policy loaded")
+            return
+        if self.ground_pick_mode:
+            print("Cannot handstand during ground pick")
+            return
+        if self.behavior_mode is not None:
+            print(f"Cannot handstand during {self.behavior_mode}")
+            return
+        if self.sit_mode:
+            print("Cannot handstand while sitting (press Y to stand up first)")
+            return
+        self.handstand_mode = not self.handstand_mode
+        if self.handstand_mode:
+            self.vel_cmd = np.zeros(3, dtype=np.float32)
+            self.current_policy = "handstand"
+            self.ort_session = self.handstand_session
+            print("Handstand: ON (flag=1; press U again to recover to stand)")
+        else:
+            print("Handstand: OFF -> handstand policy recovering to stand (flag=0)")
+        self._update_command()
 
     def toggle_sit(self):
         """Toggle sitting on/off (Y key).
@@ -819,6 +875,7 @@ def main():
     parser.add_argument("--ground-pick", type=str, default=None, help="Path to ground pick policy ONNX file (press G to activate)")
     parser.add_argument("--sit", type=str, default=None, help="Path to OLD one-way sitting policy ONNX file (press Y to sit, Y again switches back to standing/walking policy)")
     parser.add_argument("--sitstand", type=str, default=None, help="Path to sitstand policy ONNX (commanded sit<->stand; press Y to sit, Y again the SAME policy stands back up). Requires --new-cmd-obs. Can run standalone.")
+    parser.add_argument("--handstand", type=str, default=None, help="Path to handstand policy ONNX (commanded stand<->backward headstand; press U to toggle). Requires --new-cmd-obs. Can run standalone.")
     parser.add_argument("--slope", type=str, default=None, help="Path to slope policy ONNX file (press Y to toggle)")
     parser.add_argument("--kick-left", type=str, default=None, help="Path to LEFT-foot ball kick policy ONNX (press K to trigger). Requires --new-cmd-obs. Loads a scene with a ball.")
     parser.add_argument("--kick-right", type=str, default=None, help="Path to RIGHT-foot ball kick policy ONNX (press L to trigger). Requires --new-cmd-obs. Loads a scene with a ball.")
@@ -858,10 +915,12 @@ def main():
                              "compliant PU sole. e.g. --foot-solref 0.04")
     args = parser.parse_args()
 
-    if not args.walking and not args.standing and not args.sitstand:
-        parser.error("At least one of --walking, --standing or --sitstand must be provided")
+    if not args.walking and not args.standing and not args.sitstand and not args.handstand:
+        parser.error("At least one of --walking, --standing, --sitstand or --handstand must be provided")
     if args.sitstand and not args.new_cmd_obs:
         parser.error("--sitstand policies use the unified 13D command obs (61D); add --new-cmd-obs")
+    if args.handstand and not args.new_cmd_obs:
+        parser.error("--handstand policies use the unified 13D command obs (61D); add --new-cmd-obs")
     if (args.kick_left or args.kick_right or args.roulade or args.bainian or args.head_flick) and not args.new_cmd_obs:
         parser.error("--kick-left/--kick-right/--roulade/--bainian/--head-flick policies use the unified 13D command obs (61D); add --new-cmd-obs")
     if (args.kick_left or args.kick_right or args.roulade or args.bainian or args.head_flick) and args.roller:
@@ -947,6 +1006,7 @@ def main():
         new_cmd_obs=args.new_cmd_obs,
         slope_onnx_path=args.slope,
         sitstand_onnx_path=args.sitstand,
+        handstand_onnx_path=args.handstand,
         kick_left_onnx_path=args.kick_left,
         kick_right_onnx_path=args.kick_right,
         roulade_onnx_path=args.roulade,
@@ -1031,6 +1091,8 @@ def main():
     if policy.sit_session:
         kind = "Sitstand" if policy.is_sitstand else "Sit"
         print(f"{kind} policy: loaded  (press Y to toggle)")
+    if policy.handstand_session:
+        print("Handstand policy: loaded  (press U to toggle)")
     if policy.slope_session:
         print(f"Slope policy: loaded  (press Y to toggle, passive descent)")
     _behavior_keys = {
@@ -1169,6 +1231,8 @@ def main():
                     policy.toggle_sit()
                 else:
                     policy.toggle_slope_mode()
+            elif key == "u":
+                policy.toggle_handstand()
             elif key == "h":
                 policy.toggle_head_mode()
             elif key == "b":
@@ -1224,6 +1288,7 @@ def main():
     print("  T:                toggle policy inference on/off (paused = motors hold last target)")
     print("  G:                trigger ground pick (requires --ground-pick)")
     print("  Y:                toggle sit (with --sit/--sitstand) or slope mode (with --slope)")
+    print("  U:                toggle handstand (with --handstand)")
     print("  K:                kick with LEFT foot (requires --kick-left)")
     print("  L:                kick with RIGHT foot (requires --kick-right)")
     print("  R:                roulade / forward roll (requires --roulade)")

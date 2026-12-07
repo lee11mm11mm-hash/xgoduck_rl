@@ -26,7 +26,15 @@ or fixing reward hacking / posture regressions on an existing task.
    forehead geometry never grazes `z=0` during deep dips, and calibrate reward
    normalization to real physical scales such as ball radius `0.035 m` and
    achievable loft height/velocity).
-4. Set `max_iterations` near curriculum completion (~`3000–4000` when all
+4. **Non-foot ground support friction**: `XGODUCK_COLLISION` defaults all
+   non-foot geoms to `condim=1` (frictionless). Any task that uses the head,
+   back, or trunk as a ground support/pivot (e.g., StandUp, Handstand) MUST
+   override `condim=3`, `priority=1`, `friction` on those geoms (and apply
+   friction DR **after** `configure_xgoduck_physics(cfg)`).
+5. **PyTorch `qpos` reset indexing**: Always write
+   `env.sim.data.qpos[env_ids[:, None], cols] = val` (never
+   `qpos[env_ids][:, cols] = val`, which writes to a temporary copy silently).
+6. Set `max_iterations` near curriculum completion (~`3000–4000` when all
    curriculum stages saturate by iteration `2500`).
 
 ## 2. Anti-Reward-Hack Reward Design
@@ -48,6 +56,19 @@ or fixing reward hacking / posture regressions on an existing task.
    - Combine height-gated smooth shaping (`stand_shaping`), explicit
      post-window crouch + head-tuck penalty (`trunk_z`, `mouth_z`, and
      `_NECK_JOINTS` error), and sharp terminal composite precision.
+4. **Large-pose / bidirectional transitions (`StandUp` / `Handstand` paradigm)**:
+   - Prefer **organic discovery** (no prescribed mid-transition waypoints),
+     **zero attempt-tax during discovery** (`ang_vel_overspeed` / `body_ang_vel`
+     at `0.0` until iter `~2000`, then ramped), and **Easy → Hard** spawn
+     curricula (start with high target/lying spawns before ramping standing
+     spawns).
+   - Pair **wide additive shaping** (height `std=0.05`, pose `std=0.5`,
+     foot-lift / head-up) with **sharp multiplicative `*_balance_composite`**
+     terms, and gate intermediate shaping against transitional camping (e.g.
+     head+feet tripod) plus a light camping penalty.
+   - For multi-joint `stillness` / velocity penalties, always use **RMS** across
+     the 14 joints (`sqrt((v**2).mean(-1))`), never 14D L2 norm (which inflates
+     by $\sqrt{14}\approx 3.74\times$ and collapses `stillness` to `0.0000`).
 
 ## 3. Local Verification & Anti-Hack Regression Check
 
@@ -73,7 +94,13 @@ or fixing reward hacking / posture regressions on an existing task.
 2. Check TensorBoard scalars from SSH if no browser port is forwarded by
    inspecting `EventAccumulator` on the latest `events.out.tfevents.*` file,
    verifying phase trigger rates, physical heights/velocities, and
-   `stand_composite` together.
+   `stand_composite` together. Inspect **all** `Episode_Reward/*` scalars
+   around iter `1000–1500` and export a mid-run `.onnx` with
+   `uv run python scripts/export.py <TaskId> --checkpoint-file ... --onnx-file ... --device cpu`
+   (zero GPU VRAM) for early 2×4 strip inspection before committing to 4000+ iters.
+3. In Docker containers without `--pid=host`, `nvidia-smi` hides running
+   processes; verify GPU activity with
+   `nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv`.
 
 ## 5. Clean Source Packaging & Remote Sync
 

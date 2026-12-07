@@ -821,6 +821,20 @@ register_mjlab_task(
     runner_cls=MicroduckOnPolicyRunner,
 )
 
+# XgoDuck Handstand (commanded bidirectional stand <-> backward headstand).
+from .xgoduck_handstand_env_cfg import (
+    XgoduckHandstandRlCfg,
+    make_xgoduck_handstand_env_cfg,
+)
+
+register_mjlab_task(
+    task_id="Mjlab-Handstand-Flat-XgoDuck",
+    env_cfg=make_xgoduck_handstand_env_cfg(),
+    play_env_cfg=make_xgoduck_handstand_env_cfg(play=True),
+    rl_cfg=XgoduckHandstandRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
 
 from mjlab_microduck.play_hook import maybe_inject_latest_checkpoint
 
