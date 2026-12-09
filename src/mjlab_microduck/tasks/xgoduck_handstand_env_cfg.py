@@ -220,6 +220,18 @@ def make_xgoduck_handstand_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         func=hs_mdp.handstand_symmetry,
         weight=-1.5,
     )
+    cfg.rewards["handstand_neck_vertical"] = RewardTermCfg(
+        func=hs_mdp.handstand_neck_vertical,
+        weight=3.5,
+    )
+    cfg.rewards["handstand_neck_torque_penalty"] = RewardTermCfg(
+        func=hs_mdp.handstand_neck_torque_penalty,
+        weight=-1.5,
+    )
+    cfg.rewards["joint_torques_l2"] = RewardTermCfg(
+        func=microduck_mdp.joint_torques_l2,
+        weight=-2.0e-3,
+    )
     cfg.rewards["stand_upright_linear"] = RewardTermCfg(
         func=hs_mdp.stand_upright_linear,
         weight=1.5,

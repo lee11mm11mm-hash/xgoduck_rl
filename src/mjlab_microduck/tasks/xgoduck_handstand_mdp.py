@@ -40,8 +40,8 @@ if TYPE_CHECKING:
 # flat 77.4 mm × 37.5 mm top of the head rests squarely on the floor.
 HEAD_TOP_AXIS = (0.0, 1.0, 0.0)
 
-HANDSTAND_TRUNK_Z = 0.132  # measured 0.1319 m with naturally slightly bent legs
-HANDSTAND_FEET_Z = 0.241   # measured 0.2410 m
+HANDSTAND_TRUNK_Z = 0.138  # measured 0.139 m with vertical neck (neck_vert = 1.000)
+HANDSTAND_FEET_Z = 0.241   # measured 0.241 m with naturally slightly bent legs
 
 # Canonical 14-servo indices (matching _servo_joint_ids order):
 #   0-4 : left  leg (hip_yaw, hip_roll, hip_pitch, knee, ankle)
@@ -52,20 +52,20 @@ _NECK_JOINTS = (5, 6, 7, 8)
 _SAGITTAL_LEFT = (2, 3, 4)
 _SAGITTAL_RIGHT = (11, 12, 13)
 
-# Naturally slightly bent-leg headstand target (CoM within 0.4 mm of head-top center).
+# Vertical-neck (0°/0°) slightly bent-leg headstand target to minimize lever arm and servo load.
 HANDSTAND_TARGET_OVERRIDES: dict[int, float] = {
     0: 0.0,                   # left_hip_yaw
     1: -0.05,                 # left_hip_roll
-    2: -math.radians(20.0),   # left_hip_pitch
+    2: -math.radians(35.0),   # left_hip_pitch
     3: math.radians(40.0),    # left_knee
     4: math.radians(20.0),    # left_ankle
-    5: math.radians(30.0),    # neck_pitch
-    6: math.radians(30.0),    # head_pitch
+    5: 0.0,                   # neck_pitch (vertical)
+    6: 0.0,                   # head_pitch (vertical)
     7: 0.0,                   # head_yaw
     8: 0.0,                   # head_roll
     9: 0.0,                   # right_hip_yaw
     10: 0.05,                 # right_hip_roll
-    11: math.radians(20.0),   # right_hip_pitch
+    11: math.radians(35.0),   # right_hip_pitch
     12: -math.radians(40.0),  # right_knee
     13: -math.radians(20.0),  # right_ankle
 }
@@ -94,6 +94,17 @@ def _head_body_id(env: ManagerBasedRlEnv, asset_name: str = "robot") -> int:
     bid = cache.get(asset_name)
     if bid is None:
         cfg = SceneEntityCfg(asset_name, body_names=("jaw_soft",))
+        cfg.resolve(env.scene)
+        bid = int(cfg.body_ids[0])
+        cache[asset_name] = bid
+    return bid
+
+
+def _neck_body_id(env: ManagerBasedRlEnv, asset_name: str = "robot") -> int:
+    cache = env.__dict__.setdefault("_handstand_neck_bid_cache", {})
+    bid = cache.get(asset_name)
+    if bid is None:
+        cfg = SceneEntityCfg(asset_name, body_names=("neck",))
         cfg.resolve(env.scene)
         bid = int(cfg.body_ids[0])
         cache[asset_name] = bid
@@ -614,6 +625,52 @@ def handstand_symmetry(
     q_out = _servo_output_pos(env, asset, asset_cfg.name)
     diff = q_out[:, _SAGITTAL_LEFT] + q_out[:, _SAGITTAL_RIGHT]
     return is_hs * inverted_gate * (diff ** 2).mean(dim=-1)
+
+
+def handstand_neck_vertical(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Reward keeping neck vertical (0°/0°) during inverted hold to minimize lever arm."""
+    asset: Entity = env.scene[asset_cfg.name]
+    state = _sync_state(env, asset, asset_cfg.name)
+    cmd_flag = env.command_manager.get_command(command_name)[:, 0]
+    is_hs = (cmd_flag > 0.5).float()
+
+    pg = torch.nan_to_num(asset.data.projected_gravity_b, nan=0.0)
+    inverted_gate = (
+        torch.exp(-((pg[:, 2] - 1.0) / 0.35) ** 2)
+        * _smoothstep(state["min_foot_z"], 0.14, 0.20)
+    )
+    neck_bid = _neck_body_id(env, asset_cfg.name)
+    neck_quat = torch.nan_to_num(asset.data.body_link_quat_w[:, neck_bid, :], nan=0.0)
+    unit_x = _cached_vec(env, "unit_x", (1.0, 0.0, 0.0))
+    neck_vert = quat_apply(neck_quat, unit_x)[:, 2].abs()
+
+    q_out = _servo_output_pos(env, asset, asset_cfg.name)
+    neck_err_sq = q_out[:, 5] ** 2 + q_out[:, 6] ** 2
+    return is_hs * inverted_gate * (neck_vert ** 2) * torch.exp(-neck_err_sq / (0.28 ** 2))
+
+
+def handstand_neck_torque_penalty(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Penalize neck_pitch/head_pitch/head_roll servo torque during inverted hold."""
+    asset: Entity = env.scene[asset_cfg.name]
+    state = _sync_state(env, asset, asset_cfg.name)
+    cmd_flag = env.command_manager.get_command(command_name)[:, 0]
+    is_hs = (cmd_flag > 0.5).float()
+
+    pg = torch.nan_to_num(asset.data.projected_gravity_b, nan=0.0)
+    inverted_gate = (
+        torch.exp(-((pg[:, 2] - 1.0) / 0.35) ** 2)
+        * _smoothstep(state["min_foot_z"], 0.14, 0.20)
+    )
+    tau = torch.nan_to_num(asset.data.actuator_force[:, [5, 6, 8]], nan=0.0)
+    return is_hs * inverted_gate * (tau ** 2).sum(dim=-1)
 
 
 def stand_upright_linear(
